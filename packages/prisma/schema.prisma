@@ -1,0 +1,86 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+
+model User {
+  id              String   @id   @default(uuid())
+  username        String   @unique
+  password        String
+
+  order           Order[]
+  fills           Fill[]
+}
+
+model Stock {
+  id            String    @default(uuid())      @id
+  name          String
+  symbol        String    @unique
+
+  order         Order[]
+  fills         Fill[]
+}
+
+
+// we are going to move userBalance to -> in memory
+
+model Order {
+  id            String    @id    @default(uuid())
+
+  stockId       String
+  stock         Stock     @relation(fields: [stockId], references: [id])
+
+  symbol        String
+  side          String
+  type          String
+  price         Int
+  quantity      Int
+  filledQty     Int       @default(0)
+  status        String    @default("PENDING")
+
+  userId        String
+  user          User      @relation(fields: [userId], references: [id])
+
+  createdAt     DateTime       @default(now())
+
+  fill          Fill[]
+  @@index([userId])
+  @@index([stockId, status])
+
+}
+
+
+
+model Fill {
+  id            String       @default(uuid())   @id
+
+  stockId       String
+  stock         Stock        @relation(fields: [stockId], references: [id])
+
+  orderId       String
+  order         Order         @relation(fields: [orderId], references: [id])
+
+  symbol        String
+  side          String
+  type          String
+  price         Int
+  quantity      Int
+  filledQty     Int
+  userId        String
+  user          User          @relation(fields: [userId], references: [id])
+
+  createdAt     DateTime      @default(now())
+  @@index([orderId])
+  @@index([userId])
+}
+

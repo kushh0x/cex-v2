@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+build/
+out/
+
+# Generated Prisma client
+packages/generated/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Testing and coverage
+coverage/
+
+# Logs
+*.log
+logs/
+
+# Redis local persistence
+dump.rdb
+appendonly.aof
+appendonlydir/
+
+# Editor files
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Private keys and certificates
+*.pem
+*.key
+
+.cursor/
+CLAUDE.md
