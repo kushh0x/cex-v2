@@ -1,11 +1,41 @@
 import { Router } from "express";
 import { prisma, redis, queue } from "./db";
-import { orderSchema, onrampSchema } from "./schema";
+import { orderSchema, onrampSchema, depositSchema } from "./schema";
 import { authMiddleware, validation } from "./middleware/middleware";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+router.post("/deposit" , validation(depositSchema), async(req , res) => {
+
+    const userId = req.userId as string;
+    const { stockSymbol , quantity } = req.body;
+
+    const stock = await prisma.stock.findUnique({
+        where: {
+            symbol: stockSymbol
+        }
+    })
+
+    if(!stock) {
+        return res.status(404).json({
+            message: "stock not found"
+        })
+    }
+
+    await redis.hincrby(
+        `balance:${userId}`,
+        stockSymbol,
+        quantity
+    )
+
+    return res.status(200).json({
+        message: "Shares deposited successfully"
+    });
+
+
+})
 
 
 router.post("/onramp", validation(onrampSchema), async (req, res) => {

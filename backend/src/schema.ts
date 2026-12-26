@@ -24,3 +24,9 @@ export const onrampSchema = z.object({
     amount: z.int().positive(),
     currency: z.enum(["INR", "USD"])
 });
+
+
+export const depositSchema = z.object({
+    stockSymbol: z.string().trim().min(1).refine(symbol => !["INR"].includes(symbol.toUpperCase())),
+    quantity: z.int32().positive()
+})

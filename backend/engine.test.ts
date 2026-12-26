@@ -207,19 +207,20 @@ beforeAll(async () => {
         }
     });
 
-    // Give test sellers shares.
-    // Our API does not currently have a share deposit endpoint.
-    await redis.hset(
-        `balance:${seller.id}`,
-        symbol,
-        100
+ for (const user of [seller, seller2]) {
+    const res = await request(
+        "/deposit",
+        "POST",
+        {
+            stockSymbol: symbol,
+            quantity: 100
+        },
+        user.cookie
     );
 
-    await redis.hset(
-        `balance:${seller2.id}`,
-        symbol,
-        100
-    );
+    expect(res.status).toBe(200);
+    expect(await balance(user, symbol)).toBe(100);
+}
 
 }, 30000);
 
