@@ -842,7 +842,64 @@ describe("Exchange Integration Tests", () => {
     });
 
 
-    test("22. No remaining locked funds or shares", async () => {
+    test("22. Prevent self-trading", async () => {
+
+    // Record initial balances
+    const initialINR = await balance(buyer, "INR");
+    const initialShares = await balance(buyer, symbol);
+
+    // Place SELL order
+    const sellId = await placeOrder(
+        buyer, "SELL", 100, 10
+    );
+
+    await waitForOrder(sellId, "OPEN");
+
+    // Same user places matching BUY order
+    const buyId = await placeOrder(
+        buyer, "BUY", 100, 10
+    );
+
+    const buyOrder = await waitForOrder(
+        buyId, "CANCELLED"
+    );
+
+    const sellOrder = await waitForOrder(
+        sellId, "OPEN"
+    );
+
+    // Verify no shares were traded
+    expect(buyOrder.filledQty).toBe(0);
+    expect(sellOrder.filledQty).toBe(0);
+
+    // Verify INR was refunded
+    expect(await balance(buyer, "INR")).toBe(initialINR);
+    expect(await balance(buyer, "INR_locked")).toBe(0);
+
+    // SELL order should still have locked shares
+    expect(await balance(buyer, symbol)).toBe(initialShares - 10);
+    expect(await balance(buyer, `${symbol}_locked`)).toBe(10);
+
+    // Verify no fills were created
+    const fills = await prisma.fill.findMany({
+        where: {
+            orderId: {
+                in: [buyId, sellId]
+            }
+        }
+    });
+
+    expect(fills.length).toBe(0);
+
+    // Cleanup the remaining SELL order
+    await cancelOrder(buyer, sellId);
+
+    expect(await balance(buyer, symbol)).toBe(initialShares);
+    expect(await balance(buyer, `${symbol}_locked`)).toBe(0);
+
+}, 65000);
+
+    test("23. No remaining locked funds or shares", async () => {
 
         expect(await balance(buyer, "INR_locked")).toBe(0);
 

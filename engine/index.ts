@@ -78,7 +78,7 @@ async function cancelOrder(data: unknown) {
     if (!order) throw new Error("Order not found");
 
     if (order.userId !== userId) throw new Error("You do not own this order");
-    
+
     if (order.status === "CANCELLED") return;
 
     if (!["OPEN", "PARTIALLY_FILLED"].includes(order.status)) {
@@ -215,7 +215,10 @@ const worker = new Worker("order-queue", async (job) => {
 
         let remainingQty = quantity;
 
+        let selfTrade = false;
+
         while (remainingQty > 0) {
+
             const index = isBuy ? 0 : -1;
             const best = await redis.zrange(opposing, index, index, "WITHSCORES");
 
@@ -253,6 +256,11 @@ const worker = new Worker("order-queue", async (job) => {
 
             if (resting.side !== (isBuy ? "SELL" : "BUY") || Number(resting.price) !== restingPrice) {
                 throw new Error("Resting order mismatch");
+            }
+
+            if(resting.userId === userId) {
+                selfTrade = true;
+                break;
             }
 
             const tradeQty = Math.min(remainingQty, restingQty);
@@ -336,7 +344,36 @@ const worker = new Worker("order-queue", async (job) => {
 
         const finish = redis.multi();
 
-        if (remainingQty > 0) {
+        if(selfTrade) {
+
+            await prisma.order.update({
+                where: {
+                    id: orderId
+                },
+                data: {
+                    status: "CANCELLED"
+                }
+            })
+
+            // Refund unused locked balance
+            const refund = isBuy ? price * remainingQty : remainingQty;
+
+            const asset = isBuy ? "INR" : symbol;
+
+            finish.hincrby(
+                `balance:${userId}`,
+                `${asset}_locked`,
+                -refund
+            )
+
+            finish.hincrby(
+                `balance:${userId}`,
+                asset,
+                refund
+            )
+
+        }
+        else if (remainingQty > 0) {
             const sequence = await redis.incr("engine:order-sequence");
             const member = `${String(sequence).padStart(20, "0")}:${orderId}`;
 
