@@ -1041,7 +1041,40 @@ describe("Exchange Integration Tests", () => {
     });
 
 
-    test("29. No remaining locked funds or shares", async () => {
+    test("29. Rate limit rejects excessive requests", async () => {
+
+    const user = await createUser("rateLimitUser");
+    const key = crypto.randomUUID();
+
+    for (let i = 1; i <= 100; i++) {
+
+        const res = await request(
+            "/onramp",
+            "POST",
+            { amount: 100, currency: "INR" },
+            user.cookie,
+            key
+        );
+
+        expect(res.status).toBe(200);
+    }
+
+    // Send the 101st request
+    const res = await request(
+        "/onramp",
+        "POST",
+        { amount: 100, currency: "INR" },
+        user.cookie,
+        key
+    );
+
+    expect(res.status).toBe(429);
+
+    expect(await balance(user, "INR")).toBe(100);
+
+}, 60000);
+
+    test("30. No remaining locked funds or shares", async () => {
 
         expect(await balance(buyer, "INR_locked")).toBe(0);
         expect(await balance(buyer, `${symbol}_locked`)).toBe(0);

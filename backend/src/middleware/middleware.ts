@@ -2,6 +2,8 @@ import "dotenv/config";
 import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import type { ZodType } from "zod";
+import { redis } from "../db";
+import { rateLimitScript } from "../rate-limit";
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
 
@@ -64,3 +66,30 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
         });
     }
 }
+
+export async function rateLimit(
+    req: Request,
+    res: Response,
+    next: NextFunction
+) {
+    const userId = req.userId;
+
+    if (!userId) {
+        return res.status(401).json({
+            message: "Unauthorized"
+        });
+    }
+
+    const key = `rate:${userId}`;
+
+    const count = Number(await redis.eval(rateLimitScript, 1, key) );
+
+    if (count > 100) {
+        return res.status(429).json({
+            message: "Too many requests. Please try again later"
+        });
+    }
+
+    next();
+}
+

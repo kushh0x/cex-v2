@@ -1,14 +1,14 @@
 import { Router } from "express";
 import { prisma, redis, queue } from "./db";
 import { orderSchema, onrampSchema, depositSchema } from "./schema";
-import { authMiddleware, validation } from "./middleware/middleware";
+import { authMiddleware, validation, rateLimit } from "./middleware/middleware";
 import { idempotencyScript } from "./idempotency";
 
 const router = Router();
 
 router.use(authMiddleware);
 
-router.post("/deposit", validation(depositSchema), async (req, res) => {
+router.post("/deposit", rateLimit, validation(depositSchema), async (req, res) => {
 
     const userId = req.userId as string;
     const { stockSymbol, quantity } = req.body;
@@ -63,7 +63,7 @@ router.post("/deposit", validation(depositSchema), async (req, res) => {
 })
 
 
-router.post("/onramp", validation(onrampSchema), async (req, res) => {
+router.post("/onramp", rateLimit, validation(onrampSchema), async (req, res) => {
 
     const userId = req.userId as string;
     const { amount, currency } = req.body;
@@ -105,7 +105,7 @@ router.post("/onramp", validation(onrampSchema), async (req, res) => {
 });
 
 
-router.post("/order", validation(orderSchema), async (req, res) => {
+router.post("/order", rateLimit, validation(orderSchema), async (req, res) => {
     const userId = req.userId as string;
     const { stockSymbol, type, side, price, quantity } = req.body;
 
@@ -166,7 +166,7 @@ router.post("/order", validation(orderSchema), async (req, res) => {
 });
 
 
-router.delete("/order/:orderId", async (req, res) => {
+router.delete("/order/:orderId", rateLimit, async (req, res) => {
     const userId = req.userId as string;
     const orderId = req.params.orderId as string;
 
