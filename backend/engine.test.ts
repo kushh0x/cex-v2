@@ -42,14 +42,18 @@ async function request(
     path: string,
     method = "GET",
     body?: object,
-    cookie?: string
+    cookie?: string,
+    idempotencyKey?: string
 ) {
 
     return fetch(`${BASE_URL}${path}`, {
         method,
         headers: {
             "Content-Type": "application/json",
-            ...(cookie ? { Cookie: cookie } : {})
+            ...(cookie ? { Cookie: cookie } : {}),
+            ...(idempotencyKey
+                ? { "Idempotency-Key": idempotencyKey }
+                : {})
         },
         body: body ? JSON.stringify(body) : undefined
     });
@@ -207,20 +211,22 @@ beforeAll(async () => {
         }
     });
 
- for (const user of [seller, seller2]) {
-    const res = await request(
-        "/deposit",
-        "POST",
-        {
-            stockSymbol: symbol,
-            quantity: 100
-        },
-        user.cookie
-    );
+    // Fund both sellers through the real deposit API.
+    for (const user of [seller, seller2]) {
+        const res = await request(
+            "/deposit",
+            "POST",
+            {
+                stockSymbol: symbol,
+                quantity: 100
+            },
+            user.cookie,
+            crypto.randomUUID()
+        );
 
-    expect(res.status).toBe(200);
-    expect(await balance(user, symbol)).toBe(100);
-}
+        expect(res.status).toBe(200);
+        expect(await balance(user, symbol)).toBe(100);
+    }
 
 }, 30000);
 
@@ -240,7 +246,8 @@ describe("Exchange Integration Tests", () => {
                 amount: 100000,
                 currency: "INR"
             },
-            buyer.cookie
+            buyer.cookie,
+            crypto.randomUUID()
         );
 
         expect(res.status).toBe(200);
@@ -256,7 +263,8 @@ describe("Exchange Integration Tests", () => {
                 "/onramp",
                 "POST",
                 { amount, currency: "INR" },
-                buyer.cookie
+                buyer.cookie,
+                crypto.randomUUID()
             );
 
             expect(res.status).toBe(400);
@@ -275,7 +283,8 @@ describe("Exchange Integration Tests", () => {
                 amount: 1000,
                 currency: "INVALID"
             },
-            buyer.cookie
+            buyer.cookie,
+            crypto.randomUUID()
         );
 
         expect(res.status).toBe(400);
@@ -844,64 +853,198 @@ describe("Exchange Integration Tests", () => {
 
     test("22. Prevent self-trading", async () => {
 
-    // Record initial balances
-    const initialINR = await balance(buyer, "INR");
-    const initialShares = await balance(buyer, symbol);
+        // Record initial balances
+        const initialINR = await balance(buyer, "INR");
+        const initialShares = await balance(buyer, symbol);
 
-    // Place SELL order
-    const sellId = await placeOrder(
-        buyer, "SELL", 100, 10
-    );
+        // Place SELL order
+        const sellId = await placeOrder(
+            buyer, "SELL", 100, 10
+        );
 
-    await waitForOrder(sellId, "OPEN");
+        await waitForOrder(sellId, "OPEN");
 
-    // Same user places matching BUY order
-    const buyId = await placeOrder(
-        buyer, "BUY", 100, 10
-    );
+        // Same user places matching BUY order
+        const buyId = await placeOrder(
+            buyer, "BUY", 100, 10
+        );
 
-    const buyOrder = await waitForOrder(
-        buyId, "CANCELLED"
-    );
+        const buyOrder = await waitForOrder(
+            buyId, "CANCELLED"
+        );
 
-    const sellOrder = await waitForOrder(
-        sellId, "OPEN"
-    );
+        const sellOrder = await waitForOrder(
+            sellId, "OPEN"
+        );
 
-    // Verify no shares were traded
-    expect(buyOrder.filledQty).toBe(0);
-    expect(sellOrder.filledQty).toBe(0);
+        // Verify no shares were traded
+        expect(buyOrder.filledQty).toBe(0);
+        expect(sellOrder.filledQty).toBe(0);
 
-    // Verify INR was refunded
-    expect(await balance(buyer, "INR")).toBe(initialINR);
-    expect(await balance(buyer, "INR_locked")).toBe(0);
+        // Verify INR was refunded
+        expect(await balance(buyer, "INR")).toBe(initialINR);
+        expect(await balance(buyer, "INR_locked")).toBe(0);
 
-    // SELL order should still have locked shares
-    expect(await balance(buyer, symbol)).toBe(initialShares - 10);
-    expect(await balance(buyer, `${symbol}_locked`)).toBe(10);
+        // SELL order should still have locked shares
+        expect(await balance(buyer, symbol)).toBe(initialShares - 10);
+        expect(await balance(buyer, `${symbol}_locked`)).toBe(10);
 
-    // Verify no fills were created
-    const fills = await prisma.fill.findMany({
-        where: {
-            orderId: {
-                in: [buyId, sellId]
+        // Verify no fills were created
+        const fills = await prisma.fill.findMany({
+            where: {
+                orderId: {
+                    in: [buyId, sellId]
+                }
             }
+        });
+
+        expect(fills.length).toBe(0);
+
+        // Cleanup the remaining SELL order
+        await cancelOrder(buyer, sellId);
+
+        expect(await balance(buyer, symbol)).toBe(initialShares);
+        expect(await balance(buyer, `${symbol}_locked`)).toBe(0);
+
+    }, 65000);
+
+
+    test("23. Onramp prevents duplicate credits", async () => {
+
+        const initial = await balance(buyer, "INR");
+        const key = crypto.randomUUID();
+        const body = { amount: 1000, currency: "INR" };
+
+        for (let i = 0; i < 2; i++) {
+            const res = await request(
+                "/onramp",
+                "POST",
+                body,
+                buyer.cookie,
+                key
+            );
+
+            expect(res.status).toBe(200);
+            expect(await balance(buyer, "INR")).toBe(initial + 1000);
         }
     });
 
-    expect(fills.length).toBe(0);
 
-    // Cleanup the remaining SELL order
-    await cancelOrder(buyer, sellId);
+    test("24. Onramp rejects conflicting idempotency key", async () => {
 
-    expect(await balance(buyer, symbol)).toBe(initialShares);
-    expect(await balance(buyer, `${symbol}_locked`)).toBe(0);
+        const initial = await balance(buyer, "INR");
+        const key = crypto.randomUUID();
 
-}, 65000);
+        const first = await request(
+            "/onramp",
+            "POST",
+            { amount: 1000, currency: "INR" },
+            buyer.cookie,
+            key
+        );
 
-    test("23. No remaining locked funds or shares", async () => {
+        expect(first.status).toBe(200);
+        expect(await balance(buyer, "INR")).toBe(initial + 1000);
+
+        const second = await request(
+            "/onramp",
+            "POST",
+            { amount: 2000, currency: "INR" },
+            buyer.cookie,
+            key
+        );
+
+        expect(second.status).toBe(409);
+        expect(await balance(buyer, "INR")).toBe(initial + 1000);
+    });
+
+
+    test("25. Onramp requires idempotency key", async () => {
+
+        const initial = await balance(buyer, "INR");
+
+        const res = await request(
+            "/onramp",
+            "POST",
+            { amount: 1000, currency: "INR" },
+            buyer.cookie
+        );
+
+        expect(res.status).toBe(400);
+        expect(await balance(buyer, "INR")).toBe(initial);
+    });
+
+
+    test("26. Share deposit prevents duplicate credits", async () => {
+
+        const initial = await balance(buyer, symbol);
+        const key = crypto.randomUUID();
+        const body = { stockSymbol: symbol, quantity: 10 };
+
+        for (let i = 0; i < 2; i++) {
+            const res = await request(
+                "/deposit",
+                "POST",
+                body,
+                buyer.cookie,
+                key
+            );
+
+            expect(res.status).toBe(200);
+            expect(await balance(buyer, symbol)).toBe(initial + 10);
+        }
+    });
+
+
+    test("27. Share deposit rejects conflicting idempotency key", async () => {
+
+        const initial = await balance(buyer, symbol);
+        const key = crypto.randomUUID();
+
+        const first = await request(
+            "/deposit",
+            "POST",
+            { stockSymbol: symbol, quantity: 10 },
+            buyer.cookie,
+            key
+        );
+
+        expect(first.status).toBe(200);
+        expect(await balance(buyer, symbol)).toBe(initial + 10);
+
+        const second = await request(
+            "/deposit",
+            "POST",
+            { stockSymbol: symbol, quantity: 20 },
+            buyer.cookie,
+            key
+        );
+
+        expect(second.status).toBe(409);
+        expect(await balance(buyer, symbol)).toBe(initial + 10);
+    });
+
+
+    test("28. Share deposit requires idempotency key", async () => {
+
+        const initial = await balance(buyer, symbol);
+
+        const res = await request(
+            "/deposit",
+            "POST",
+            { stockSymbol: symbol, quantity: 10 },
+            buyer.cookie
+        );
+
+        expect(res.status).toBe(400);
+        expect(await balance(buyer, symbol)).toBe(initial);
+    });
+
+
+    test("29. No remaining locked funds or shares", async () => {
 
         expect(await balance(buyer, "INR_locked")).toBe(0);
+        expect(await balance(buyer, `${symbol}_locked`)).toBe(0);
 
         expect(
             await balance(seller, `${symbol}_locked`)

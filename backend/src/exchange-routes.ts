@@ -2,15 +2,30 @@ import { Router } from "express";
 import { prisma, redis, queue } from "./db";
 import { orderSchema, onrampSchema, depositSchema } from "./schema";
 import { authMiddleware, validation } from "./middleware/middleware";
+import { idempotencyScript } from "./idempotency";
 
 const router = Router();
 
 router.use(authMiddleware);
 
-router.post("/deposit" , validation(depositSchema), async(req , res) => {
+router.post("/deposit", validation(depositSchema), async (req, res) => {
 
     const userId = req.userId as string;
-    const { stockSymbol , quantity } = req.body;
+    const { stockSymbol, quantity } = req.body;
+
+    const idempotencyKey = req.get("Idempotency-Key");
+
+    if (!idempotencyKey?.trim()) {
+        return res.status(400).json({
+            message: "Idempotency-Key is required"
+        })
+    }
+
+    const idemKey = `idem:${userId}:deposit:${idempotencyKey}`;
+
+    const balanceKey = `balance:${userId}`;
+
+    const fingerprint = `${stockSymbol}:${quantity}`;
 
     const stock = await prisma.stock.findUnique({
         where: {
@@ -18,20 +33,30 @@ router.post("/deposit" , validation(depositSchema), async(req , res) => {
         }
     })
 
-    if(!stock) {
+    if (!stock) {
         return res.status(404).json({
             message: "stock not found"
         })
     }
 
-    await redis.hincrby(
-        `balance:${userId}`,
+    const result = await redis.eval(
+        idempotencyScript,
+        2,
+        idemKey,
+        balanceKey,
+        fingerprint,
         stockSymbol,
         quantity
-    )
+    );
+
+    if (result === -1) {
+        return res.status(409).json({
+            message: "Idempotency key already used with different request data"
+        });
+    }
 
     return res.status(200).json({
-        message: "Shares deposited successfully"
+        message: result === 0 ? "Shares already deposited" : `shares depoisted sucessful`
     });
 
 
@@ -43,10 +68,39 @@ router.post("/onramp", validation(onrampSchema), async (req, res) => {
     const userId = req.userId as string;
     const { amount, currency } = req.body;
 
-    await redis.hincrby(`balance:${userId}`, currency, amount);
+    const idempotencyKey = req.get("Idempotency-Key");
+
+    if (!idempotencyKey?.trim()) {
+        return res.status(400).json({
+            message: "Idempotency-Key is required"
+        })
+    }
+
+    const idemKey = `idem:${userId}:onramp:${idempotencyKey}`;
+
+    const balanceKey = `balance:${userId}`;
+
+    const fingerprint = `${currency}:${amount}`;
+
+    const result = await redis.eval(
+        idempotencyScript,
+        2,
+        idemKey,
+        balanceKey,
+        fingerprint,
+        currency,
+        amount
+    );
+
+    if (result === -1) {
+        return res.status(409).json({
+            message: "Idempotency key already used with different request data"
+        });
+    }
+
 
     res.status(200).json({
-        message: `We have added ${amount} in your ${currency} wallet`
+       message: result === 0 ? "Deposit already processed" : `We have added ${amount} in your ${currency} wallet`
     });
 });
 
