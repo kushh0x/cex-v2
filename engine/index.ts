@@ -10,7 +10,13 @@ const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379", {
 });
 
 const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DIRECT_URL })
+    adapter: new PrismaPg({
+        connectionString: process.env.DIRECT_URL
+    }),
+    transactionOptions: {
+        maxWait: 15000,
+        timeout: 30000
+    }
 });
 
 
@@ -118,6 +124,9 @@ async function cancelOrder(data: unknown) {
     }
 
     try {
+
+        await redis.set("engine:inflight", orderId);
+
         const transaction = redis.multi();
 
         transaction.hincrby(balanceKey, `${asset}_locked`, -refund);
@@ -132,6 +141,8 @@ async function cancelOrder(data: unknown) {
             data: { status: "CANCELLED" }
         });
 
+        await redis.del("engine:inflight");
+
         console.log(`Order ${orderId} cancelled`);
 
     } catch (err) {
@@ -141,6 +152,12 @@ async function cancelOrder(data: unknown) {
 }
 
 const worker = new Worker("order-queue", async (job) => {
+
+    if (await redis.exists("engine:inflight")) {
+    void worker.pause(true).catch(console.error);
+    throw new Error("Engine halted: needs reconciliation");
+}
+
     if (job.name === "cancel-order") {
         await cancelOrder(job.data);
         return;
@@ -185,18 +202,32 @@ const worker = new Worker("order-queue", async (job) => {
     const asset = isBuy ? "INR" : symbol;
     const amount = isBuy ? price * quantity : quantity;
 
+    try {
+
+    await redis.set("engine:inflight", orderId);
+
     const result = await redis.eval(
-        reserveFunds, 2, balanceKey, marker,
-        asset, `${asset}_locked`, String(amount)
+        reserveFunds,
+        2,
+        balanceKey,
+        marker,
+        asset,
+        `${asset}_locked`,
+        String(amount)
     );
 
     if (result === 0) {
         await prisma.order.update({
-            where: { id: orderId },
-            data: { status: "REJECTED" }
+            where: {
+                id: orderId
+            },
+            data: {
+                status: "REJECTED"
+            }
         });
 
         await redis.set(marker, "DONE");
+        await redis.del("engine:inflight");
         return;
     }
 
@@ -204,7 +235,6 @@ const worker = new Worker("order-queue", async (job) => {
         throw new Error("Order already processing");
     }
 
-    try {
         await prisma.order.update({
             where: { id: orderId },
             data: { status: "OPEN" }
@@ -258,7 +288,7 @@ const worker = new Worker("order-queue", async (job) => {
                 throw new Error("Resting order mismatch");
             }
 
-            if(resting.userId === userId) {
+            if (resting.userId === userId) {
                 selfTrade = true;
                 break;
             }
@@ -344,7 +374,7 @@ const worker = new Worker("order-queue", async (job) => {
 
         const finish = redis.multi();
 
-        if(selfTrade) {
+        if (selfTrade) {
 
             await prisma.order.update({
                 where: {
@@ -392,13 +422,18 @@ const worker = new Worker("order-queue", async (job) => {
 
         finish.set(marker, "DONE");
         await execute(finish);
+        await redis.del("engine:inflight");
 
     } catch (err) {
         void worker.pause(true).catch(console.error);
         throw err;
     }
 
-}, { connection: redis, concurrency: 1 });
+}, {
+    connection: redis,
+    concurrency: 1,
+    autorun: false
+});
 
 worker.on("failed", (job, err) => {
     console.error(`Job ${job?.id} failed:`, err);
@@ -406,4 +441,18 @@ worker.on("failed", (job, err) => {
 
 worker.on("error", err => console.error("Engine error:", err));
 
-console.log("Engine started");
+async function startEngine() {
+
+    const inflight = await redis.get("engine:inflight");
+
+    if (inflight !== null) {
+        console.error("Engine halted: needs reconciliation");
+        return;
+    }
+
+    console.log("Engine started");
+
+    await worker.run();
+}
+
+startEngine().catch(console.error);

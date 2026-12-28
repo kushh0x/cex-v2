@@ -132,7 +132,7 @@ async function waitForOrder(
     status: string
 ) {
 
-    const deadline = Date.now() + 20000;
+    const deadline = Date.now() + 60000;
 
     while (Date.now() < deadline) {
 
